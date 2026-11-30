@@ -3,6 +3,7 @@ package liftbridge
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -964,6 +965,60 @@ func TestPublishAsync(t *testing.T) {
 	require.Equal(t, "", req.AckInbox)
 	require.NotEqual(t, "", req.CorrelationId)
 	require.Equal(t, proto.AckPolicy_LEADER, req.AckPolicy)
+}
+
+// Ensure concurrent PublishAsync calls on one client (sharing the broker's
+// PublishAsync stream) all complete: gRPC streams don't allow concurrent sends.
+func TestPublishAsyncConcurrent(t *testing.T) {
+	server := newMockServer()
+	defer server.Stop(t)
+	port := server.Start(t)
+	server.SetupMockFetchMetadataResponse(new(proto.FetchMetadataResponse))
+	server.SetupMockPublishAsyncResponse(&proto.PublishResponse{Ack: &proto.Ack{Stream: "foo"}})
+
+	client, err := Connect([]string{fmt.Sprintf("localhost:%d", port)})
+	require.NoError(t, err)
+	defer client.Close()
+
+	const (
+		publishers = 32
+		each       = 20
+	)
+	value := make([]byte, 4096)
+	var wg sync.WaitGroup
+	acks := make(chan error, publishers*each)
+	for i := 0; i < publishers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < each; j++ {
+				err := client.PublishAsync(context.Background(), "foo", value, func(ack *Ack, err error) {
+					acks <- err
+				})
+				if err != nil {
+					acks <- err
+				}
+			}
+		}()
+	}
+	sent := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(sent)
+	}()
+	select {
+	case <-sent:
+	case <-time.After(10 * time.Second):
+		t.Fatal("publishes blocked")
+	}
+	for i := 0; i < publishers*each; i++ {
+		select {
+		case err := <-acks:
+			require.NoError(t, err)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("received %d of %d acks", i, publishers*each)
+		}
+	}
 }
 
 func TestPublishAsyncAckTimeout(t *testing.T) {
