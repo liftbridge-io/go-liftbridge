@@ -108,6 +108,7 @@ func (m *mockServer) Stop(t require.TestingT) {
 }
 
 type mockAPI struct {
+	proto.UnimplementedAPIServer
 	mu                                    sync.Mutex
 	createStreamRequests                  []*proto.CreateStreamRequest
 	deleteStreamRequests                  []*proto.DeleteStreamRequest

@@ -195,6 +195,7 @@ type grpcClient struct {
 	client      proto.APIClient
 	asyncClient proto.API_PublishAsyncClient
 	mu          sync.RWMutex
+	sendMu      sync.Mutex // Serializes sends on asyncClient (gRPC streams allow one sender at a time)
 	closed      bool
 }
 
@@ -252,6 +253,15 @@ func (g *grpcClient) AsyncClient() proto.API_PublishAsyncClient {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	return g.asyncClient
+}
+
+// Send sends a publish request on the PublishAsync stream. gRPC client streams
+// don't support concurrent SendMsg calls, and concurrent publishes share the
+// stream, so sends are serialized.
+func (g *grpcClient) Send(req *proto.PublishRequest) error {
+	g.sendMu.Lock()
+	defer g.sendMu.Unlock()
+	return g.AsyncClient().Send(req)
 }
 
 // GetGrpcClient returns a grpcClient based on a stream name and a partition.

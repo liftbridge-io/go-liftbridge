@@ -1364,8 +1364,7 @@ func (c *client) publishAsync(ctx context.Context, streamName string, value []by
 	}
 
 	for i := 0; i < 5; i++ {
-		stream := grpcClient.AsyncClient()
-		if e := stream.Send(req); e != nil {
+		if e := grpcClient.Send(req); e != nil {
 			err = e
 			if e == io.EOF {
 				// We were disconnected, so attempt to use the reconnected
