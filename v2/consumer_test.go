@@ -12,6 +12,16 @@ import (
 
 // Ensure normal consumer lifecycle works as expected.
 func TestConsumerSubscribe(t *testing.T) {
+	testConsumerLifecycle(t, false)
+}
+
+// Ensure canceling the Subscribe context before closing (e.g. on a shutdown
+// signal) still commits the consumer's offsets.
+func TestConsumerCancelThenClose(t *testing.T) {
+	testConsumerLifecycle(t, true)
+}
+
+func testConsumerLifecycle(t *testing.T, cancelFirst bool) {
 	server := newMockServer()
 	defer server.Stop(t)
 	port := server.Start(t)
@@ -113,7 +123,9 @@ func TestConsumerSubscribe(t *testing.T) {
 	require.NoError(t, err)
 
 	ch := make(chan *Message)
-	err = cons.Subscribe(context.Background(), []string{"foo", "bar"},
+	subCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err = cons.Subscribe(subCtx, []string{"foo", "bar"},
 		func(msg *Message, err error) {
 			require.NoError(t, err)
 			ch <- msg
@@ -153,6 +165,9 @@ func TestConsumerSubscribe(t *testing.T) {
 	require.Equal(t, int32(0), subReqs[0].Partition)
 
 	// Leave the group.
+	if cancelFirst {
+		cancel()
+	}
 	require.NoError(t, cons.Close())
 
 	// Validate LeaveConsumerGroup was called and the cursor was set.
@@ -403,4 +418,44 @@ func testConsumerAutoOffset(t *testing.T, expectedStartPos proto.StartPosition,
 	subReqs := server.GetSubscribeRequests()
 	require.Len(t, subReqs, 1)
 	require.Equal(t, expectedStartPos, subReqs[0].StartPosition)
+}
+
+// Ensure Close returns while the consumer loop can't reach the group
+// coordinator: once closing, its requests fail at once on the canceled context
+// and it must stop instead of retrying (#128).
+func TestConsumerCloseWhileCoordinatorUnreachable(t *testing.T) {
+	server := newMockServer()
+	defer server.Stop(t)
+	port := server.Start(t)
+	server.SetupMockFetchMetadataResponse(&proto.FetchMetadataResponse{
+		Brokers: []*proto.Broker{{Id: "a", Host: "localhost", Port: int32(port)}},
+	})
+
+	client, err := Connect([]string{fmt.Sprintf("localhost:%d", port)})
+	require.NoError(t, err)
+	defer client.Close()
+
+	// The coordinator isn't a known broker: the loop stays on its error path.
+	server.SetupMockJoinConsumerGroupResponse(&proto.JoinConsumerGroupResponse{
+		Coordinator:        "unknown",
+		Epoch:              1,
+		ConsumerTimeout:    int64(time.Minute),
+		CoordinatorTimeout: int64(time.Minute),
+	})
+	server.SetupMockLeaveConsumerGroupResponse(&proto.LeaveConsumerGroupResponse{})
+
+	cons, err := client.CreateConsumer("group", ConsumerID("consumer"))
+	require.NoError(t, err)
+	require.NoError(t, cons.Subscribe(context.Background(), []string{"foo"},
+		func(msg *Message, err error) {}))
+	time.Sleep(100 * time.Millisecond)
+
+	closed := make(chan error, 1)
+	go func() { closed <- cons.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close hung")
+	}
 }
