@@ -1001,7 +1001,16 @@ func TestPublishAsyncConcurrent(t *testing.T) {
 			}
 		}()
 	}
-	wg.Wait()
+	sent := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(sent)
+	}()
+	select {
+	case <-sent:
+	case <-time.After(10 * time.Second):
+		t.Fatal("publishes blocked")
+	}
 	for i := 0; i < publishers*each; i++ {
 		select {
 		case err := <-acks:

@@ -95,6 +95,9 @@ type Handler func(msg *Message, err error)
 // stream. If the AckPolicy on the published message is not NONE, the handler
 // will receive the ack once it's received from the cluster or an error if the
 // message was not received successfully.
+//
+// Handlers run on the goroutine that receives acks from the broker: they must
+// not block, nor publish and wait (publish from another goroutine instead).
 type AckHandler func(ack *Ack, err error)
 
 // ackContext tracks state for an in-flight message expecting an ack.
@@ -1364,7 +1367,7 @@ func (c *client) publishAsync(ctx context.Context, streamName string, value []by
 	}
 
 	for i := 0; i < 5; i++ {
-		if e := grpcClient.Send(req); e != nil {
+		if e := grpcClient.Send(ctx, req); e != nil {
 			err = e
 			if e == io.EOF {
 				// We were disconnected, so attempt to use the reconnected

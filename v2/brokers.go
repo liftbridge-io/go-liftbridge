@@ -195,12 +195,12 @@ type grpcClient struct {
 	client      proto.APIClient
 	asyncClient proto.API_PublishAsyncClient
 	mu          sync.RWMutex
-	sendMu      sync.Mutex // Serializes sends on asyncClient (gRPC streams allow one sender at a time)
+	sendSlot    chan struct{} // Serializes sends on asyncClient (gRPC streams allow one sender at a time)
 	closed      bool
 }
 
 func newGrpcClient(ctx context.Context, addr string, opts []grpc.DialOption) (*grpcClient, error) {
-	g := &grpcClient{addr: addr, dialOpts: opts}
+	g := &grpcClient{addr: addr, dialOpts: opts, sendSlot: make(chan struct{}, 1)}
 	if err := g.redial(ctx); err != nil {
 		return nil, err
 	}
@@ -257,10 +257,20 @@ func (g *grpcClient) AsyncClient() proto.API_PublishAsyncClient {
 
 // Send sends a publish request on the PublishAsync stream. gRPC client streams
 // don't support concurrent SendMsg calls, and concurrent publishes share the
-// stream, so sends are serialized.
-func (g *grpcClient) Send(req *proto.PublishRequest) error {
-	g.sendMu.Lock()
-	defer g.sendMu.Unlock()
+// stream, so sends are serialized; waiting for another send ends with ctx
+// (a send in progress can't be interrupted).
+func (g *grpcClient) Send(ctx context.Context, req *proto.PublishRequest) error {
+	select {
+	case g.sendSlot <- struct{}{}:
+	default:
+		// Another send is in progress: wait for it, or for ctx.
+		select {
+		case g.sendSlot <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	defer func() { <-g.sendSlot }()
 	return g.AsyncClient().Send(req)
 }
 
