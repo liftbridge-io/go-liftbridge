@@ -404,3 +404,43 @@ func testConsumerAutoOffset(t *testing.T, expectedStartPos proto.StartPosition,
 	require.Len(t, subReqs, 1)
 	require.Equal(t, expectedStartPos, subReqs[0].StartPosition)
 }
+
+// Ensure Close returns while the consumer loop can't reach the group
+// coordinator: once closing, its requests fail at once on the canceled context
+// and it must stop instead of retrying (#128).
+func TestConsumerCloseWhileCoordinatorUnreachable(t *testing.T) {
+	server := newMockServer()
+	defer server.Stop(t)
+	port := server.Start(t)
+	server.SetupMockFetchMetadataResponse(&proto.FetchMetadataResponse{
+		Brokers: []*proto.Broker{{Id: "a", Host: "localhost", Port: int32(port)}},
+	})
+
+	client, err := Connect([]string{fmt.Sprintf("localhost:%d", port)})
+	require.NoError(t, err)
+	defer client.Close()
+
+	// The coordinator isn't a known broker: the loop stays on its error path.
+	server.SetupMockJoinConsumerGroupResponse(&proto.JoinConsumerGroupResponse{
+		Coordinator:        "unknown",
+		Epoch:              1,
+		ConsumerTimeout:    int64(time.Minute),
+		CoordinatorTimeout: int64(time.Minute),
+	})
+	server.SetupMockLeaveConsumerGroupResponse(&proto.LeaveConsumerGroupResponse{})
+
+	cons, err := client.CreateConsumer("group", ConsumerID("consumer"))
+	require.NoError(t, err)
+	require.NoError(t, cons.Subscribe(context.Background(), []string{"foo"},
+		func(msg *Message, err error) {}))
+	time.Sleep(100 * time.Millisecond)
+
+	closed := make(chan error, 1)
+	go func() { closed <- cons.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close hung")
+	}
+}

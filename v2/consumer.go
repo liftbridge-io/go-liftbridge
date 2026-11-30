@@ -345,13 +345,16 @@ func (c *Consumer) Close() error {
 		return err
 	}
 
+	// Signal closing before canceling the context, so the consumer loop
+	// tells the two apart: once closing, subscriptions are reset only after
+	// the final checkpoint (checkpointLoop) has committed their offsets.
+	close(c.closed)
 	if c.ctx != nil {
 		c.cancelCtx()
 		c.ctx = nil
 	}
-
-	close(c.closed)
 	c.wg.Wait()
+	c.resetSubscriptions()
 	return nil
 }
 
@@ -374,8 +377,28 @@ func (c *Consumer) checkpointLoop() {
 func (c *Consumer) consumerLoop(ctx context.Context, coordinator string,
 	interval, timeout time.Duration, epoch uint64, handler Handler) {
 
+	// stopped reports whether the loop must end: the consumer is closing
+	// (Close resets the subscriptions after the final checkpoint) or the
+	// Subscribe context was canceled. Every RPC fails at once on a canceled
+	// context, so the loop must not retry then.
+	stopped := func() bool {
+		select {
+		case <-c.closed:
+			return true
+		default:
+		}
+		if ctx.Err() != nil {
+			c.resetSubscriptions()
+			return true
+		}
+		return false
+	}
+
 	lastContact := time.Now()
 	for {
+		if stopped() {
+			return
+		}
 		client, err := c.getAPIClientForCoordinator(ctx, coordinator)
 		if err != nil {
 			coordinator, epoch = c.checkCoordinator(ctx, lastContact, timeout,
@@ -402,8 +425,7 @@ func (c *Consumer) consumerLoop(ctx context.Context, coordinator string,
 
 		select {
 		case <-c.closed:
-			c.resetSubscriptions()
-			return
+		case <-ctx.Done():
 		case <-time.After(interval):
 		}
 	}
