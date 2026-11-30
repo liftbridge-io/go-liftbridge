@@ -223,6 +223,11 @@ func (c *client) newConsumer(groupID string, options []ConsumerOption) (*Consume
 func (c *Consumer) Subscribe(ctx context.Context, streams []string, handler Handler) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	select {
+	case <-c.closed:
+		return errors.New("consumer is closed")
+	default:
+	}
 	if c.ctx != nil {
 		return errors.New("subscribe has already been called " +
 			"- cancel previous Context before calling Subscribe again")
@@ -252,9 +257,10 @@ func (c *Consumer) Subscribe(ctx context.Context, streams []string, handler Hand
 		coordinatorTimeout = time.Duration(resp.CoordinatorTimeout)
 	)
 	c.ctx, c.cancelCtx = context.WithCancel(ctx)
+	loopCtx := c.ctx // Close clears c.ctx
 
 	c.startGoroutine(func() {
-		c.consumerLoop(c.ctx, resp.Coordinator, interval, coordinatorTimeout,
+		c.consumerLoop(loopCtx, resp.Coordinator, interval, coordinatorTimeout,
 			resp.Epoch, c.wrapHandler(handler))
 	})
 	if c.opts.AutoCheckpointInterval > 0 {
@@ -345,15 +351,14 @@ func (c *Consumer) Close() error {
 		return err
 	}
 
-	// Signal closing before canceling the context, so the consumer loop
-	// tells the two apart: once closing, subscriptions are reset only after
-	// the final checkpoint (checkpointLoop) has committed their offsets.
-	close(c.closed)
 	if c.ctx != nil {
 		c.cancelCtx()
 		c.ctx = nil
 	}
+	close(c.closed)
 	c.wg.Wait()
+	// Only now: the final checkpoint (checkpointLoop) commits the offsets of
+	// the subscriptions.
 	c.resetSubscriptions()
 	return nil
 }
@@ -377,21 +382,17 @@ func (c *Consumer) checkpointLoop() {
 func (c *Consumer) consumerLoop(ctx context.Context, coordinator string,
 	interval, timeout time.Duration, epoch uint64, handler Handler) {
 
-	// stopped reports whether the loop must end: the consumer is closing
-	// (Close resets the subscriptions after the final checkpoint) or the
-	// Subscribe context was canceled. Every RPC fails at once on a canceled
-	// context, so the loop must not retry then.
+	// stopped reports whether the loop must end: the consumer is closing or
+	// the Subscribe context was canceled (every RPC fails at once then, so
+	// the loop must not retry). Subscriptions are kept for the final
+	// checkpoint; Close resets them.
 	stopped := func() bool {
 		select {
 		case <-c.closed:
 			return true
 		default:
 		}
-		if ctx.Err() != nil {
-			c.resetSubscriptions()
-			return true
-		}
-		return false
+		return ctx.Err() != nil
 	}
 
 	lastContact := time.Now()
@@ -627,8 +628,8 @@ func (c *Consumer) cursorID() string {
 func (c *Consumer) startGoroutine(f func()) {
 	c.wg.Add(1)
 	go func() {
+		defer c.wg.Done()
 		f()
-		c.wg.Done()
 	}()
 }
 

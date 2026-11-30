@@ -12,6 +12,16 @@ import (
 
 // Ensure normal consumer lifecycle works as expected.
 func TestConsumerSubscribe(t *testing.T) {
+	testConsumerLifecycle(t, false)
+}
+
+// Ensure canceling the Subscribe context before closing (e.g. on a shutdown
+// signal) still commits the consumer's offsets.
+func TestConsumerCancelThenClose(t *testing.T) {
+	testConsumerLifecycle(t, true)
+}
+
+func testConsumerLifecycle(t *testing.T, cancelFirst bool) {
 	server := newMockServer()
 	defer server.Stop(t)
 	port := server.Start(t)
@@ -113,7 +123,9 @@ func TestConsumerSubscribe(t *testing.T) {
 	require.NoError(t, err)
 
 	ch := make(chan *Message)
-	err = cons.Subscribe(context.Background(), []string{"foo", "bar"},
+	subCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err = cons.Subscribe(subCtx, []string{"foo", "bar"},
 		func(msg *Message, err error) {
 			require.NoError(t, err)
 			ch <- msg
@@ -153,6 +165,9 @@ func TestConsumerSubscribe(t *testing.T) {
 	require.Equal(t, int32(0), subReqs[0].Partition)
 
 	// Leave the group.
+	if cancelFirst {
+		cancel()
+	}
 	require.NoError(t, cons.Close())
 
 	// Validate LeaveConsumerGroup was called and the cursor was set.
