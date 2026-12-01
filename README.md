@@ -1,32 +1,39 @@
-# go-liftbridge [![CircleCI](https://circleci.com/gh/liftbridge-io/go-liftbridge.svg?style=svg)](https://circleci.com/gh/liftbridge-io/go-liftbridge) [![GoDoc](https://godoc.org/github.com/liftbridge-io/go-liftbridge/v2?status.svg)](https://godoc.org/github.com/liftbridge-io/go-liftbridge/v2)
+# go-liftbridge [![GoDoc](https://pkg.go.dev/badge/github.com/liftbridge-io/go-liftbridge/v3.svg)](https://pkg.go.dev/github.com/liftbridge-io/go-liftbridge/v3)
 
-Go client for [Liftbridge](https://github.com/liftbridge-io/liftbridge), a
-system that provides lightweight, fault-tolerant message streams for
-[NATS](https://nats.io).
+Go client for [Liftbridge](https://github.com/liftbridge-io/liftbridge), the
+open source streaming and pipeline engine: durable, replicated streams in a
+single binary.
 
 ## Maintenance
 
 This project is maintained by [Basekick Labs](https://github.com/Basekick-Labs), creators of [Arc](https://github.com/Basekick-Labs/arc).
 
-## What's New in v2.4.0
+## Versions
 
-- **Modernized Dependencies**: Updated to Go 1.25.3 and migrated from deprecated `gogo/protobuf` to official `google.golang.org/protobuf`
-- **API v2**: Now uses `liftbridge-api/v2` with the new protobuf tooling
+- **v3** (`v3/`, this README): for Liftbridge servers where NATS is internal.
+  Streams are identified by name only. Not tagged yet; it will be with the
+  next Liftbridge release: `go get github.com/liftbridge-io/go-liftbridge/v3@master`.
+- **v2** (`v2/`, fixes on the
+  [`release-v2`](https://github.com/liftbridge-io/go-liftbridge/tree/release-v2)
+  branch): for earlier servers.
 
-Liftbridge provides the following high-level features:
+### Moving from v2 to v3
 
-- Log-based API for NATS
-- Replicated for fault-tolerance
-- Horizontally scalable
-- Wildcard subscription support
-- At-least-once delivery support and message replay
-- Message key-value support
-- Log compaction by key
+- `CreateStream(ctx, name, ...)` takes no subject; the `Group` option is gone.
+- `PublishToSubject` and the `AckInbox` option are gone: publish with
+  `Publish` or `PublishAsync`, and acks come back through them.
+- `Message.Subject`, `Message.ReplySubject`, `Ack.PartitionSubject`,
+  `Ack.MessageSubject`, `Ack.AckInbox` and `StreamInfo.Subject` are gone;
+  `Ack.Partition` is new.
+- The helpers for publishing over NATS directly (`NewMessage`,
+  `UnmarshalAck`, `UnmarshalMessage`) are gone: Liftbridge doesn't expose
+  NATS.
+- A program uses v2 or v3, not both (they register the same protobuf types).
 
 ## Installation
 
 ```
-$ go get github.com/liftbridge-io/go-liftbridge/v2
+$ go get github.com/liftbridge-io/go-liftbridge/v3@master
 ```
 
 ## Basic Usage
@@ -35,10 +42,10 @@ $ go get github.com/liftbridge-io/go-liftbridge/v2
 package main
 
 import (
+	"context"
 	"fmt"
 
-	lift "github.com/liftbridge-io/go-liftbridge/v2"
-	"golang.org/x/net/context"
+	lift "github.com/liftbridge-io/go-liftbridge/v3"
 )
 
 func main() {
@@ -50,18 +57,15 @@ func main() {
 	}
 	defer client.Close()
 
-	// Create a stream attached to the NATS subject "foo".
-	var (
-        	subject = "foo"
-        	name    = "foo-stream"
-	)
-	if err := client.CreateStream(context.Background(), subject, name); err != nil {
+	// Create a stream.
+	name := "foo-stream"
+	if err := client.CreateStream(context.Background(), name); err != nil {
 		if err != lift.ErrStreamExists {
 			panic(err)
 		}
 	}
-	
-	// Publish a message to "foo".
+
+	// Publish a message.
 	if _, err := client.Publish(context.Background(), name, []byte("hello")); err != nil {
 		panic(err)
 	}
@@ -84,47 +88,30 @@ func main() {
 ### Create Stream
 
 [Streams](https://github.com/liftbridge-io/liftbridge/blob/master/documentation/concepts.md#stream)
-are a durable message log attached to a NATS subject. They record messages
-published to the subject for consumption.
-
-Streams have a few key properties: a subject, which is the corresponding NATS
-subject, a name, which is a human-readable identifier for the stream, and a
-replication factor, which is the number of nodes the stream should be
-replicated to for redundancy.  Optionally, there is a group which is the name
-of a load-balance group for the stream to join. When there are multiple streams
-in the same group, messages will be balanced among them.
+are durable, replicated message logs. A stream has a name, unique in the
+cluster, a number of partitions and a replication factor, the number of
+servers each partition is replicated to.
 
 ```go
-// Create a stream attached to the NATS subject "foo.*" that is replicated to
-// all the brokers in the cluster. ErrStreamExists is returned if a stream with
-// the given name already exists.
-client.CreateStream(context.Background(), "foo.*", "my-stream", lift.MaxReplication())
+// Create a stream replicated to all the brokers in the cluster.
+// ErrStreamExists is returned if a stream with the given name already exists.
+client.CreateStream(context.Background(), "my-stream", lift.MaxReplication())
 
-We can also configure different properties of the stream with options, which
-allow overriding the server settings.
+// Options override the server's defaults, e.g. retention up to 128MB and
+// compaction by key.
+client.CreateStream(context.Background(), "my-stream",
+	lift.RetentionMaxBytes(134217728), lift.CompactEnabled(true))
 
-// Create a stream and set the rentention to 134217728 bytes (128MB) and enable
-// stream compaction.
-client.CreateStream(context.Background(), subject, name,
-    lift.RetentionMaxBytes(134217728), lift.CompactEnabled(true))
+// Enforce optimistic concurrency control on the stream.
+client.CreateStream(context.Background(), "my-stream", lift.OptimisticConcurrencyControl(true))
 ```
 
-Also, the client has the possibility to create a stream with enforced Optimistic Concurrency Control.
-This will create a stream and enable Optimistic Concurrency Control on that specific stream.
-
-
-```go
-// Create a stream with Optimistic Concurrency Control enabled
-err = client.CreateStream(context.Background(), "foo", stream, lift.OptimisticConcurrencyControl(true))
-
-```
 ### Subscription Start/Replay Options
 
 [Subscriptions](https://github.com/liftbridge-io/liftbridge/blob/master/documentation/concepts.md#subscription)
-are how Liftbridge streams are consumed. Clients can choose where to start
-consuming messages from in a stream. This is controlled using options passed to
-Subscribe. Client can also choose to subscribe from partition's leader (by default)
-or from a random ISR replica
+are how Liftbridge streams are consumed. Clients choose where to start
+consuming messages from with options passed to `Subscribe`, and can read from
+the partition's leader (the default) or a random ISR replica.
 
 ```go
 // Subscribe starting with new messages only.
@@ -133,60 +120,37 @@ client.Subscribe(ctx, name, func(msg *lift.Message, err error) {
 })
 
 // Subscribe starting with the most recently published value.
-client.Subscribe(ctx, name, func(msg *lift.Message, err error) {
-	fmt.Println(msg.Offset(), string(msg.Value()))
-}, lift.StartAtLatestReceived())
+client.Subscribe(ctx, name, handler, lift.StartAtLatestReceived())
 
 // Subscribe starting with the oldest published value.
-client.Subscribe(ctx, name, func(msg *lift.Message, err error) {
-	fmt.Println(msg.Offset(), string(msg.Value()))
-}, lift.StartAtEarliestReceived())
+client.Subscribe(ctx, name, handler, lift.StartAtEarliestReceived())
 
 // Subscribe starting at a specific offset.
-client.Subscribe(ctx, name, func(msg *lift.Message, err error) {
-	fmt.Println(msg.Offset(), string(msg.Value()))
-}, lift.StartAtOffset(42))
+client.Subscribe(ctx, name, handler, lift.StartAtOffset(42))
 
 // Subscribe starting at a specific time.
-client.Subscribe(ctx, name, func(msg *lift.Message, err error) {
-	fmt.Println(msg.Offset(), string(msg.Value()))
-}, lift.StartAtTime(time.Now()))
+client.Subscribe(ctx, name, handler, lift.StartAtTime(time.Now()))
 
 // Subscribe starting at a specific amount of time in the past.
-client.Subscribe(ctx, name, func(msg *lift.Message, err error) {
-	fmt.Println(msg.Offset(), string(msg.Value()))
-}, lift.StartAtTimeDelta(time.Minute))
+client.Subscribe(ctx, name, handler, lift.StartAtTimeDelta(time.Minute))
 
-// Subscribe to a random ISR replica
-// this helps reduce the work load
-// for partition leader
-client.Subscribe(ctx, name, func(msg *lift.Message, err error) {
-	fmt.Println(msg.Offset(), string(msg.Value()))
-}, lift.ReadISRReplica())
+// Subscribe to a random ISR replica to spread reads off the leader.
+client.Subscribe(ctx, name, handler, lift.ReadISRReplica())
 ```
 
 ### Publishing
 
-There are two publish APIs provided to make it easy to write messages to
-streams, `Publish` and `PublishToSubject`. These include a number of options
-for decorating messages with metadata like a message key and headers as well as
-configuring acking behavior from the server.
-
-`Publish` sends a message to a Liftbridge stream. The stream partition that
-gets published to is determined by the provided partition or `Partitioner`
-strategy passed through `MessageOptions`, if any. If a partition or
-`Partitioner` is not provided, it will publish to the base partition (partition
-0). This partition determines the underlying NATS subject that gets published
-to. To publish directly to a specific NATS subject, use the low-level
-`PublishToSubject` API described below.
+`Publish` and `PublishAsync` write messages to a stream, with options for a
+message key and headers and for acking behavior. The partition is the one given
+with `ToPartition`, or chosen by a `Partitioner`, or partition 0.
 
 Keys are used by Liftbridge's log compaction. When enabled, Liftbridge streams
-will retain only the last message for a given key.
+retain only the last message for a given key.
 
 ```go
 // Publish a message with a key and header set.
 client.Publish(context.Background(), "foo-stream", []byte("hello"),
-	lift.Key([]byte("key"),
+	lift.Key([]byte("key")),
 	lift.Header("foo", []byte("bar")),
 )
 ```
@@ -210,111 +174,21 @@ client.Publish(context.Background(), "foo-stream", []byte("hello"),
 )
 ```
 
-Also, on specific streams where Optimistic Concurrency Control is enabled,
-the client has to publish a message with `ExpectedOffset`. The `ExpectedOffset` is the
-offset that should be on the stream's partition if the message is published successfully.
-
-*Note*: as the error of concurrency is piggybacked via the `Ack`, so `AckPolicy` has to be set
-to use this feature.
-
-*Note*: by default, Liftbridge concurrency control considers the `ExpectedOffset` value -1 to be the signil
-to indicate default behavior: next offset, i.e: simply skip the concurrency control verification. By default,
-to provide compatibility, the client should make sure that this value is always set to -1 when concurrency control is not used.
-
-```golang
-	// Publish Async with expected offset
-	err = client.PublishAsync(context.Background(), "foo", []byte("hello"),
-		func(ack *lift.Ack, err error) {
-			errorC <- err
-		},
-		lift.AckPolicyLeader(),
-		// Correct offset is 0 (first message)
-		lift.SetExpectedOffset(0),
-	)
-	require.NoError(t, err)
-
-```
-
-`PublishToSubject` sends a message directly to the provided NATS subject. Note
-that because this publishes directly to a subject, there may be multiple (or
-no) streams that receive the message. As a result, `MessageOptions` related to
-partitioning will be ignored. To publish at the stream/partition level, use the
-high-level `Publish` API described above.
+On streams with optimistic concurrency control enabled, publish with
+`ExpectedOffset`: the offset the message should get if it's published
+successfully. A mismatch is reported through the ack, so an `AckPolicy` is
+needed. An expected offset of -1 (the default) means "the next offset", i.e.
+no check.
 
 ```go
-// Publish a message directly to a NATS subject.
-client.PublishToSubject(context.Background(), "foo.bar", []byte("hello"))
-```
-
-Alternatively, messages can be [published directly to
-NATS](#publishing-directly-with-nats) using a NATS client and Liftbridge
-helpers detailed below.
-
-#### Publishing Directly with NATS
-
-Since Liftbridge is an extension of [NATS](https://github.com/nats-io/gnatsd),
-a [NATS client](https://github.com/nats-io/nats.go) can also be used to publish
-messages. This means existing NATS publishers do not need any changes for
-messages to be consumed in Liftbridge.
-
-```go
-package main
-
-import "github.com/nats-io/go-nats"
-
-func main() {
-	// Connect to NATS.
-	nc, _ := nats.Connect(nats.DefaultURL)
-
-	// Publish a message.
-	nc.Publish("foo.bar", []byte("Hello, world!")) 
-	nc.Flush()
-}
-```
-
-As shown with the publish APIs above, Liftbridge allows publishers to add
-metadata to messages, including a key, ack inbox, correlation ID, and ack
-policy. The message key can be used for stream compaction in Liftbridge.
-Acks are used to guarantee Liftbridge has recorded a message to ensure
-at-least-once delivery. The ack inbox determines a NATS subject to publish
-an acknowledgement to once Liftbridge has committed the message. The
-correlation id is used to correlate an ack back to the original message.
-The ack policy determines when Liftbridge acknowledges the message:
-when the stream leader has stored the message, when all replicas have stored
-it, or no ack at all.
-
-This additional metadata is sent using a message envelope which is a
-[protobuf](https://github.com/liftbridge-io/liftbridge-api). The publish APIs
-handle this for you, but this client library also provides helper APIs to make
-it easy to create envelopes and deal with acks yourself using a NATS client
-directly.
-
-```go
-var (
-	ackInbox = "foo.acks"
-	cid      = "some-random-id"
+// Publish asynchronously with an expected offset.
+err = client.PublishAsync(context.Background(), "foo", []byte("hello"),
+	func(ack *lift.Ack, err error) {
+		errorC <- err
+	},
+	lift.AckPolicyLeader(),
+	lift.ExpectedOffset(0), // The first message
 )
-
-// Create a message envelope to publish.
-msg := lift.NewMessage([]byte("Hello, world!"),
-	lift.Key([]byte("foo")), // Key to set on the message
-	lift.AckInbox(ackInbox), // Send ack to this NATS subject
-	lift.AckPolicyAll(),     // Send ack once message is fully replicated
-	lift.CorrelationID(cid), // Set the ID which will be sent on the ack
-)
-
-// Setup a NATS subscription for acks.
-sub, _ := nc.SubscribeSync(ackInbox)
-
-// Publish the message.
-nc.Publish("foo.bar", msg)
-
-// Wait for ack from Liftbridge.
-resp, _ := sub.NextMsg(5*time.Second)
-ack, _ := lift.UnmarshalAck(resp.Data)
-if ack.CorrelationID() == cid {
-	fmt.Println("message acked!")
-}
 ```
 
 ### Partitioning
@@ -323,22 +197,15 @@ Liftbridge streams are partitioned to allow for increased parallelism. By
 default, a stream consists of a single partition, but the number of
 partitions can be configured when the stream is created.
 
-#### Creating Partitioned Streams
-
 ```go
 // Create stream with three partitions.
-client.CreateStream(context.Background(), "bar", "bar-stream", lift.Partitions(3))
+client.CreateStream(context.Background(), "bar-stream", lift.Partitions(3))
 ```
-
-Each partition maps to a NATS subject derived from the base stream subject. For
-example, the partitions for a stream with three partitions attached to the
-subject "bar" map to the NATS subjects "bar", "bar.1", and "bar.2",
-respectively.
 
 #### Publishing to Stream Partitions
 
-By default, clients will publish to the base partition, but this can be
-configured by providing a `Partitioner`.
+By default, clients publish to partition 0; a `Partitioner` or `ToPartition`
+chooses another.
 
 ```go
 // Publish to partition based on message key hash.
@@ -358,24 +225,18 @@ client.Publish(context.Background(), "bar-stream", []byte("hello"),
 	lift.Key([]byte("key")),
 	lift.ToPartition(1),
 )
-
-// Publish directly to a partition NATS subject.
-client.PublishToSubject(context.Background(), "bar.1", []byte("hello"),
-	lift.Key([]byte("key")))
 ```
 
 A custom `Partitioner` implementation can also be provided to `Publish`.
-`PublishToSubject` will ignore any partition-related `MessageOption`.
 
 #### Subscribing to Stream Partitions
 
-Like publishing, clients will subscribe to the base partition by default.
-However, a specific partition to consume from can be specified at subscribe
-time.
+Like publishing, clients subscribe to partition 0 by default. A specific
+partition can be chosen at subscribe time.
 
 ```go
 // Subscribe to a specific partition.
 client.Subscribe(ctx, "bar-stream", func(msg *lift.Message, err error) {
-	fmt.Println(msg.Offset, string(msg.Value))
+	fmt.Println(msg.Offset(), string(msg.Value()))
 }, lift.Partition(1))
 ```
