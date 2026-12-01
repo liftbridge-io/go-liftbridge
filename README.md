@@ -10,9 +10,11 @@ This project is maintained by [Basekick Labs](https://github.com/Basekick-Labs),
 
 ## Versions
 
-- **v3** (`v3/`, this README): for Liftbridge servers where NATS is internal.
-  Streams are identified by name only. Not tagged yet; it will be with the
-  next Liftbridge release: `go get github.com/liftbridge-io/go-liftbridge/v3@master`.
+- **v3 moved** to the Liftbridge repository:
+  [`github.com/liftbridge-io/liftbridge/client/v3`](https://github.com/liftbridge-io/liftbridge/tree/master/client).
+  `github.com/liftbridge-io/go-liftbridge/v3` (`v3/`) was never tagged and is
+  deprecated; the rest of this README describes it and applies to the new
+  module with its import path.
 - **v2** (`v2/`, fixes on the
   [`release-v2`](https://github.com/liftbridge-io/go-liftbridge/tree/release-v2)
   branch): for earlier servers.

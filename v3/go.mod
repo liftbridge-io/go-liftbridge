@@ -1,3 +1,5 @@
+// Deprecated: moved to github.com/liftbridge-io/liftbridge/client/v3 (the client
+// directory of the Liftbridge repository). This module was never tagged.
 module github.com/liftbridge-io/go-liftbridge/v3
 
 go 1.26.0
