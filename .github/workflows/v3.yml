@@ -1,0 +1,23 @@
+name: v3
+
+on:
+  push:
+    branches: [master]
+    paths: ['v3/**', '.github/workflows/v3.yml']
+  pull_request:
+    paths: ['v3/**', '.github/workflows/v3.yml']
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: v3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: v3/go.mod
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
